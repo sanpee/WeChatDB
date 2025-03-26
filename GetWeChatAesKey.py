@@ -5,7 +5,7 @@ import argparse
 import binascii
 import os
 import struct
-
+import json
 import segno
 from pymem import Pymem, pattern, process
 from win32api import HIWORD, LOWORD, GetFileVersionInfo
@@ -13,8 +13,8 @@ from win32api import HIWORD, LOWORD, GetFileVersionInfo
 
 def error():
     print("请按提示排查，如仍有问题可扫描二维码联系作者")
-    qrcode = segno.make("http://weixin.qq.com/r/OzopMZrEuMfHrd5S928p")
-    qrcode.show()
+    #qrcode = segno.make("http://weixin.qq.com/r/OzopMZrEuMfHrd5S928p")
+    #qrcode.show()
     exit(-1)
 
 
@@ -77,7 +77,7 @@ def getVersionBase(pm):
     return version, WeChatWindll_base
 
 
-def getOffsetByWxNum(pm, id):
+def getOffsetByWxNum(pm: Pymem, id:str):
     """Get Key offset by WeChat Number
         Tested with
             3.9.5.91 (64bit)
@@ -98,7 +98,6 @@ def getOffsetByWxNum(pm, id):
 
     return wechat_id_addrs[1] - (64 if is64Bit(pm) else 36)
 
-
 def getAesKey(pm, base, offset):
     try:
         if is64Bit(pm):
@@ -117,6 +116,36 @@ def getAesKey(pm, base, offset):
 
     return result.decode()
 
+def get_Text(pm: Pymem, base: int, offset: int, length: int = 8) -> str:
+    text = ""
+    try:
+        if offset > 0:
+          result = pm.read_bytes(base + offset, length)    
+          text = bytes([x for x in result if x != 0]).decode("utf-8")
+    except Exception as e:
+        print(f"{e}")
+        print(f"请确认微信已经登录！")
+        error()
+    
+    return text
+
+def get_Username(pm, base: int, offset: int):
+    try:
+        if is64Bit(pm):
+            result = pm.read_bytes(base + offset, 8)    # 读取 AES Key 的地址
+            addr = struct.unpack("<Q", result)[0]       # 地址为小端 8 字节整型
+        else:
+            result = pm.read_bytes(base + offset, 4)    # 读取 AES Key 的地址
+            addr = struct.unpack("<I", result)[0]       # 地址为小端 4 字节整型
+
+        aesKey = pm.read_bytes(addr, 0x20)          # 读取 AES Key
+        result = binascii.b2a_hex(aesKey)           # 解码
+    except Exception as e:
+        print(f"{e}")
+        print(f"请确认微信已经登录！")
+        error()
+
+    return result.decode()
 
 AESKEY_OFFSETS = {
     "3.3.0.115": 0x1DDF914,
@@ -131,12 +160,13 @@ AESKEY_OFFSETS = {
 }
 
 AESKEY_OFFSETS_64 = {
-    "3.9.5.91": 0x3ACCC70
+    "3.9.5.91": 0x3ACCC70,
+    "3.9.8.15": 0x3DFCA10, #64997904 
 }
 
 if __name__ == "__main__":
     try:
-        pm = Pymem("WeChat.exe")
+        pm: Pymem = Pymem("WeChat.exe")
     except Exception as e:
         print(f"{e}，请确认微信程序已经打开并登录！")
         error()
@@ -154,10 +184,16 @@ if __name__ == "__main__":
         print(f"使用微信账号 {wechatid} 搜索")
         offset = getOffsetByWxNum(pm, wechatid) - base
     else:
-        if is64Bit(pm):
-            offset = AESKEY_OFFSETS_64.get(version, None)
-        else:
-            offset = AESKEY_OFFSETS.get(version, None)
+        with open("aeskey_offset.json", "r") as f:
+          aeskey_offsets = json.load(f)
+          offsets = aeskey_offsets.get(version, {})
+          if offsets:
+            # {版本号:昵称,账号,手机号,邮箱,KEY}
+            offset_name = offsets[0]
+            offset_id = offsets[1]
+            offset_phone = offsets[2]
+            offset_email = offsets[3]
+            offset = offsets[4]
 
         if not offset:
             print(f"暂不支持版本 {version}，请联系作者。")
@@ -167,3 +203,15 @@ if __name__ == "__main__":
 
     aesKey = getAesKey(pm, base, offset)
     print(f"数据库密钥：{aesKey}")
+
+    userName = get_Text(pm, base, offset_name, 20)
+    print(f"昵称：{userName}")  
+    
+    userId = get_Text(pm, base, offset_id, 20)
+    print(f"昵称：{userId}")  
+    
+    phoneNum = get_Text(pm, base, offset_phone, 20)
+    print(f"手机号：{phoneNum}")  
+    
+    email = get_Text(pm, base, offset_email, 20)
+    print(f"邮箱: {email}")  
